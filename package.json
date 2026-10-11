@@ -1,21 +1,32 @@
 {
   "name": "opencode-plugin-alarm",
-  "version": "1.0.0",
-  "description": "OpenCode plugin that sends system notifications when AI responses complete",
+  "version": "2.0.0",
+  "description": "Local desktop notifications for the OpenCode v2 terminal client",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "private": true,
+  "exports": {
+    "./tui": "./tui.ts"
+  },
+  "engines": {
+    "opencode": ">=2.0.26 <3"
+  },
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun",
-    "dev": "bun build src/index.ts --outdir dist --target bun --watch",
-    "install:plugin": "bun run build && cp dist/index.js ~/.config/opencode/plugins/opencode-plugin-alarm.js"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "install:plugin": "bun scripts/manage.ts install",
+    "uninstall:plugin": "bun scripts/manage.ts uninstall",
+    "audit": "bun scripts/manage.ts audit",
+    "test:notification": "bun scripts/test-notification.ts"
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "1.3.2",
-    "@types/bun": "^1.3.11",
-    "@types/node": "^25.5.0",
-    "typescript": "^5.0.0"
+    "@opencode/plugin": "2.0.26",
+    "@types/bun": "1.3.11",
+    "jsonc-parser": "3.3.1",
+    "typescript": "5.9.3"
   },
   "author": "",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "yaml": "2.9.1"
+  }
 }
