@@ -1,10 +1,12 @@
 {
   "name": "opencode-plugin-alarm",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Local desktop notifications for the OpenCode v2 terminal client",
   "type": "module",
   "private": true,
   "exports": {
+    ".": "./server.ts",
+    "./server": "./server.ts",
     "./tui": "./tui.ts"
   },
   "engines": {

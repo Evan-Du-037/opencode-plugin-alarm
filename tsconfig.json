@@ -5,6 +5,6 @@
     "skipLibCheck": true, "forceConsistentCasingInFileNames": true,
     "noEmit": true, "types": ["bun", "node"]
   },
-  "include": ["tui.ts", "src/**/*", "scripts/**/*", "test/**/*"],
+  "include": ["server.ts", "tui.ts", "src/**/*", "scripts/**/*", "test/**/*"],
   "exclude": ["node_modules", "dist"]
 }

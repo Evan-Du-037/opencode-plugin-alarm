@@ -35,9 +35,10 @@ test("install cleans only owned files, preserves JSONC and other plugins, is ide
     expect(existsSync(join(f.home, ".opencode-alarm-plugin.log"))).toBe(false)
     expect(existsSync(join(plugins, "asset/other.png"))).toBe(true)
     expect(existsSync(join(plugins, "unrelated.ts"))).toBe(true)
-    expect(readConfig(join(f.config, "opencode.json")).data.plugins).toEqual(["other-server"])
+    expect(readConfig(join(f.config, "opencode.json")).data.plugins).toEqual(["other-server", { package: entry, options: {} }])
     manage("uninstall", f.config, f.home)
     expect(readConfig(cli).data.plugins).toEqual(["other-plugin"])
+    expect(readConfig(join(f.config, "opencode.json")).data.plugins).toEqual(["other-server"])
   } finally { f.dispose() }
 })
 
@@ -47,7 +48,7 @@ test("uninstall preserves pre-existing builtin disable and install keeps custom 
     const cli = join(f.config, "cli.json")
     writeFileSync(cli, JSON.stringify({ plugins: ["-opencode.notifications", { package: entry, options: { sound: false } }] }))
     manage("install", f.config, f.home)
-    expect(readConfig(cli).data.plugins).toContainEqual({ package: entry, options: { sound: false } })
+    expect(readConfig(join(f.config, "opencode.json")).data.plugins).toContainEqual({ package: entry, options: { sound: false } })
     manage("uninstall", f.config, f.home)
     expect(readConfig(cli).data.plugins).toEqual(["-opencode.notifications"])
   } finally { f.dispose() }

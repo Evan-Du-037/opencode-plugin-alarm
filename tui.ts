@@ -1,2 +1,3 @@
-// OpenCode v2 resolves local CLI plugins through <plugin-directory>/tui.ts.
-export { default } from "./src/index"
+import { Plugin } from "@opencode/plugin/tui"
+import { setupTui } from "./src/tui"
+export default Plugin.define({ id: "opencode.alarm", setup: setupTui })

@@ -1,25 +1,51 @@
 # OpenCode Alarm
 
-适用于 OpenCode v2 的 macOS 通知插件，已在 OpenCode **2.0.26** 上验证加载。模型回复完成、请求权限、提出表单问题或执行失败时发送通知。
+适用于本机 macOS / OpenCode v2 的通知插件，已在 **2.0.26** 验证。回复完成、权限请求、表单问题和执行失败会触发通知。agent 的大写首字母和颜色直接来自 Markdown。
 
-## 安装
+## 多窗口与后台会话
+
+同一个插件包含两个入口：
+
+- **服务端入口**运行在 OpenCode 已有的后台服务器进程中，统一接收事件、发送系统通知。
+- **TUI 入口**随每个终端客户端加载，只登记当前打开的会话和处理跳转，不再独立发送事件通知。
+
+不额外安装通知守护进程、LaunchAgent 或 VS Code 扩展。`terminal-notifier` 仍是发送通知时调用的短暂辅助程序。
+
+| 场景 | 行为 |
+| --- | --- |
+| 会话没有被任何窗口打开 | 仍提醒；点击只关闭通知，不启动应用或新窗口。 |
+| 一个窗口打开会话 | 点击切回这个客户端中的会话，并激活其终端窗口。 |
+| 多个窗口打开同一会话 | 只发送一条通知；点击选择其中一个仍可用的窗口。 |
+| 发出通知后窗口已关闭或会话标签已关闭 | 点击时重新检查，尝试其他匹配窗口；没有则不做任何操作。 |
+| 任一窗口正在前台显示该会话 | 默认不发送完成通知；权限、问题和错误仍提醒。 |
+
+**Terminal** 按 TTY 查找对应窗口/标签页；首次可能需要系统允许控制 Terminal。找不到目标时不激活其他窗口。**VS Code** 通过启动目录唤回工作区，保持窗口级跳转；不保证多个同目录 VS Code 窗口或多个内置终端标签页之间的精确定位。
+
+窗口每两秒登记一次，超过 15 秒未更新的记录失效；点击还会向客户端确认该会话仍打开。窗口回调使用受随机令牌保护的私有 Unix socket。通知参数不再附带无条件的 `-activate` 或 `-open`。
+
+服务端按完成消息 ID、权限请求 ID、表单 ID 去重。原子文件创建保证重复插件实例和多个进程之间也只有一个发送者，记录保留七天，避免重载后重发。记录只保存哈希文件名，不保存正文。不同消息即使文字相同，也可正常分别通知。
+
+## 安装与升级
 
 需要 macOS、Bun，以及 Xcode Command Line Tools 中的 Swift 编译器。首次安装需要下载 terminal-notifier。
 
 ```sh
 npm ci
 ./install.sh
+opencode reload
 ```
 
-安装脚本会下载并校验 terminal-notifier 3.1.0，编译字母图标生成器，然后在 `~/.config/opencode/cli.json` 注册本项目目录。保留其他插件和设置，并禁用内置 `opencode.notifications`，避免双重通知。原始 CLI 配置备份为 `cli.json.before-opencode-alarm`。
+随后**退出并重新打开所有已有 OpenCode TUI 窗口**，在聊天中运行 `/alarm-test`。升级前的旧 TUI 实例仍可能自行发送通知，全部重开才能完整切换到新机制。
 
-安装同时清理旧版 alarm 的入口、固定 PNG、agent 通知器、旧 terminal-notifier 和 `~/.opencode-alarm-plugin.log`。新版本直接使用本项目代码，请保留项目目录；不再复制 JS 到旧 `plugins/` 目录。
+安装器在 `~/.config/opencode/opencode.json(c)` 注册服务端入口，在 `cli.json` 注册 TUI 入口，同时禁用内置 `opencode.notifications`。配置只改插件相关条目，保留其他设置，首次修改前保留 `.before-opencode-alarm` 备份。旧版放在 CLI 条目中的通知选项会迁移到服务端条目。
 
-重新启动 OpenCode，在聊天中输入 `/alarm-test`。看到通知后点击，检查回跳。每个 agent 首次发送通知时，macOS 可能要求允许该 agent 的通知；如果首次未发出，允许后再测试一次。
+安装还会清理 v1 的旧 JS、固定图片、通知器和旧日志。代码直接从项目目录加载，请保留该目录。
+
+服务端部分必须运行在发送通知的这台 Mac 上。本版本针对本机共享服务器；连接远程服务器时不能用远端插件控制本机通知。`--standalone` 的私有服务器随客户端退出时，通知插件也随它退出。
 
 ## 动态 agent 图标
 
-从 `~/.config/opencode/agents/**/*.md` 读取 agent；设置了 `XDG_CONFIG_HOME` 时遵循该目录。文件名决定 agent 名称和大写首字母，YAML frontmatter 的 `color` 决定字母颜色。例如 `assistant.md`：
+读取 `~/.config/opencode/agents/**/*.md`，或 `XDG_CONFIG_HOME/opencode/agents`。例如 `assistant.md`：
 
 ```markdown
 ---
@@ -28,31 +54,19 @@ color: "#f55c4b"
 你的 agent 提示词……
 ```
 
-该 agent 显示红色 **A**。不需要手工准备图片，也没有固定 agent 清单。插件监听目录变化，每次发通知前还会重新读取目录，因此新增、删除、改名、修改颜色不需要改代码、重装插件或重启 OpenCode。删除 agent 后，其生成的通知应用也会清理。
+通知显示红色 **A**。文件名决定 agent 名称和大写首字母，六位十六进制 `color` 决定字母颜色。不需要手工准备图片，也没有固定 agent 清单。目录变化会触发刷新，每次发送前也会重新读取；增删 agent、修改颜色不需要重装或重启。缺少颜色时为灰色，找不到 Markdown 的 agent 显示灰色 **O**。
 
-颜色支持六位十六进制 `#RRGGBB`；缺少或无效时使用灰色。找不到对应 Markdown 的内置 agent 使用灰色 **O**。嵌套目录按相对路径匹配 agent 名称。
-
-macOS 通知左侧是发送应用的图标，因此插件自动生成每个 agent 对应的轻量 `.app`。它们存放在 `~/Applications/OpenCode Alarm/`，不出现在 Dock 中，不是常驻后台服务。不同 agent 可能需要各自允许一次通知权限。
-
-## 点击通知
-
-通知中保存对应聊天的一次性回调。点击后，仍在运行的 OpenCode 客户端切换到该聊天，并激活原终端应用。
-
-- **macOS Terminal**：按启动 OpenCode 的 TTY 查找并选择窗口及标签页。首次可能需要允许控制 Terminal；拒绝时退回只激活 Terminal。
-- **VS Code**：打开启动目录以唤回对应工作区窗口。仅使用 OpenCode 插件不能保证选中多个内置终端中的具体标签页。
-
-OpenCode 已退出时，旧通知不能恢复其进程。回调仅使用本机私有 Unix socket，不监听 TCP 端口；不写聊天历史日志。
+macOS 通知左侧使用发送应用的图标，因此插件自动在 `~/Applications/OpenCode Alarm/` 生成各 agent 的轻量 `.app`；删除 agent 时清理对应应用。它们不是常驻服务，不出现在 Dock。不同 agent 首次发通知时可能需要各自允许一次系统通知权限。
 
 ## 配置
 
-在 `cli.json` 中修改安装器创建的条目：
+通知选项现在写在 **`opencode.json(c)` 的服务端插件条目**中：
 
 ```json
 {
   "package": "file:///你的项目路径/opencode-plugin-alarm",
   "options": {
     "completionWhen": "blurred",
-    "scope": "tabs",
     "subagents": true,
     "sound": true,
     "previewLength": 120
@@ -62,18 +76,17 @@ OpenCode 已退出时，旧通知不能恢复其进程。回调仅使用本机�
 
 | 选项 | 默认值 | 含义 |
 | --- | --- | --- |
-| `completionWhen` | `"blurred"` | 终端失去焦点后才提醒回复完成；`"always"` 总是提醒。终端未报告焦点时仍提醒。 |
-| `scope` | `"tabs"` | 仅提醒此客户端当前聊天、打开的标签页及其子会话；`"all"` 接收所有可见会话事件，多个客户端可能重复通知。 |
+| `completionWhen` | `"blurred"` | 没有前台窗口显示此会话时提醒完成；`"always"` 总是提醒。 |
 | `subagents` | `true` | 是否提醒子 agent 的完成和失败；权限请求仍提醒。 |
 | `sound` | `true` | 通知声音。 |
 | `previewLength` | `120` | 正文预览长度，范围 20–240。 |
-| `agentsDir` | 自动发现 | 覆盖 agent Markdown 目录的绝对路径。 |
-| `bundleDir` | `~/Applications/OpenCode Alarm` | 自动生成通知应用的绝对路径。 |
-| `backend` | `"macos"` | `"terminal"` 改用 OpenCode 的终端通知协议，仅适用于支持该协议的终端，不提供本插件的图标和点击回调。 |
+| `agentsDir` | 自动发现 | agent Markdown 目录绝对路径。 |
+| `bundleDir` | `~/Applications/OpenCode Alarm` | 生成通知应用的绝对路径。 |
+| `stateDir` | `~/.cache/opencode-alarm` | 去重记录目录，遵循 `XDG_CACHE_HOME`。多个服务器实例应共享此目录。 |
 
-权限、问题和失败提醒不受焦点限制。通知按事件去重，不使用全局时间防抖，避免不同聊天或 agent 的通知互相吞掉。更改插件配置后需重新打开 OpenCode；修改 agent 文件不需要。
+不再使用窗口端的 `scope`、`backend`：事件通知统一由本机服务端发送。改插件配置后执行 `opencode reload`；改 agent Markdown 无需重载。重载服务端或其退出后，旧通知的点击回调可能已失效，此时只关闭通知。
 
-## 检查与卸载
+## 验证与卸载
 
 ```sh
 npm run typecheck
@@ -82,21 +95,24 @@ npm run audit
 npm run test:notification
 ```
 
-最后一条仅验证系统通知及 assistant 图标；完整回跳请在真实 OpenCode 聊天中运行 `/alarm-test`。自动化测试覆盖 v2 事件、去重、焦点、子会话、动态 agent 文件、一次性回调及配置迁移。窗口/标签页实际回跳仍需在使用的终端中验收。
+最后一条仅验证系统显示及 assistant 图标，点击没有额外行为。聊天中的 `/alarm-test` 通过实际服务端 RPC 发通知，用于完整回跳验收。自动化测试覆盖多进程竞争、同内容不同消息、无窗口通知、多个窗口选一、发送后关闭窗口、焦点、权限去重、动态 agent 文件和配置迁移。
 
-卸载前退出运行中的 OpenCode，然后执行：
+卸载前关闭各个 TUI，然后执行：
 
 ```sh
 npm run uninstall:plugin
+opencode reload
 ```
 
-卸载移除插件注册、自动生成的通知应用和项目 `.native/` 缓存，并恢复安装前内置通知是否禁用的状态。其他配置保留，不用整份备份覆盖。仓库源代码和 `node_modules` 保留，方便重新安装。
+卸载删除两端注册、生成应用、去重记录和项目 `.native/` 缓存，恢复安装前内置通知是否禁用的状态。其他配置不被备份整体覆盖。源代码和 `node_modules` 保留。
 
-安装所用的下载、Swift 编译缓存及测试目录会自动清理。`.native/` 和 `~/Applications/OpenCode Alarm/` 是正常运行所需文件，不是遗留临时文件。
+安装、测试的临时文件会清理。`.native/`、`~/Applications/OpenCode Alarm/` 和去重缓存是正常运行所需的文件。
 
-## 实现依据
+## 接口依据
 
-- [OpenCode v2 CLI 插件接口](https://opencode.ai/v2/docs/build/plugins/cli/)
+- [OpenCode 服务端插件事件订阅](https://opencode.ai/v2/docs/build/plugins/#events)
+- [服务端与 TUI 的插件 RPC](https://opencode.ai/v2/docs/build/plugins/rpc/)
+- [CLI 插件接口](https://opencode.ai/v2/docs/build/plugins/cli/)
 - [terminal-notifier 3.1.0](https://github.com/julienXX/terminal-notifier/releases/tag/3.1.0)
 
 MIT

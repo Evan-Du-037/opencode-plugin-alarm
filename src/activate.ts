@@ -18,12 +18,12 @@ export async function activateTerminal(target: TerminalTarget) {
   }
   const source = `on run argv
     tell application "Terminal"
-      activate
       repeat with w in windows
         repeat with t in tabs of w
           if tty of t is (item 1 of argv) then
             set selected tab of w to t
             set index of w to 1
+            activate
             return
           end if
         end repeat
@@ -31,6 +31,6 @@ export async function activateTerminal(target: TerminalTarget) {
     end tell
   end run`
   if (target.tty) {
-    await exec("/usr/bin/osascript", ["-e", source, "--", target.tty]).catch(() => exec("/usr/bin/open", ["-b", "com.apple.Terminal"]))
-  } else await exec("/usr/bin/open", ["-b", "com.apple.Terminal"])
+    await exec("/usr/bin/osascript", ["-e", source, "--", target.tty])
+  }
 }

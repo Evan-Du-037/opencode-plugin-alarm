@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { setupNative, nativeRoot } from "./setup-native"
 import { createRegistry, removeOwnedBundles, defaultBundleDir } from "../src/bundles"
+import { removeDedupe } from "../src/dedupe"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 
 export const entry = pathToFileURL(resolve(import.meta.dir, "..")).href
@@ -88,20 +89,29 @@ export function manage(action: string, configDir: string, home = homedir()) {
   const { text, data } = readConfig(cli)
   const current = plugins(data)
   const legacy = legacyFiles(configDir, home)
+  const serverFiles = [...new Set([join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"), join(home, ".opencode/opencode.json"), join(home, ".opencode/opencode.jsonc")])]
+  const serverFile = existsSync(join(configDir, "opencode.jsonc")) ? join(configDir, "opencode.jsonc") : join(configDir, "opencode.json")
+  const previous = current.find(isAlarm)
+  const oldOptions = previous && typeof previous === "object" && "options" in previous ? previous.options : {}
   if (action === "audit") {
-    console.log(JSON.stringify({ cli, entry, installed: current.filter(isAlarm), builtinDisabled: current.includes(disabledBuiltin), legacy }, null, 2))
+    console.log(JSON.stringify({ cli, entry, installed: current.filter(isAlarm), serverInstalled: serverFiles.filter(existsSync).flatMap(file => plugins(readConfig(file).data).filter(isAlarm).map(value => ({ file, value }))), builtinDisabled: current.includes(disabledBuiltin), legacy }, null, 2))
     return
   }
 
   // Parse every affected config before deleting anything. Keep original formatting/comments.
   const serverEdits: Array<{ file: string; text: string }> = []
-  for (const file of [join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"), join(home, ".opencode/opencode.json"), join(home, ".opencode/opencode.jsonc")]) {
-    if (!existsSync(file)) continue
+  for (const file of serverFiles) {
+    if (!existsSync(file) && !(action === "install" && file === serverFile)) continue
     const original = readConfig(file)
     let updated = original.text
     for (const key of ["plugin", "plugins"]) {
       const values = plugins(original.data, key)
       if (values.some(isAlarm)) updated = updatePlugins(updated, values.filter(value => !isAlarm(value)), key)
+    }
+    if (action === "install" && file === serverFile) {
+      const existing = plugins(original.data).find(isAlarm)
+      const options = existing && typeof existing === "object" && "options" in existing ? existing.options : oldOptions
+      updated = updatePlugins(updated, [...plugins(original.data).filter(value => !isAlarm(value)), { package: entry, options }])
     }
     if (updated !== original.text) serverEdits.push({ file, text: updated })
   }
@@ -110,19 +120,24 @@ export function manage(action: string, configDir: string, home = homedir()) {
   if (action === "install") {
     if (!existsSync(backup)) writeAtomic(backup, text)
     if (!next.includes(disabledBuiltin)) next.push(disabledBuiltin)
-    const previous = current.find(isAlarm)
-    const previousOptions = previous && typeof previous === "object" && "options" in previous ? previous.options : {}
-    next.push({ package: entry, options: previousOptions })
+    next.push({ package: entry, options: {} })
   } else if (existsSync(backup)) {
     const before = plugins(readConfig(backup).data)
     if (!before.includes(disabledBuiltin)) next = next.filter(value => value !== disabledBuiltin)
   }
   const output = updatePlugins(text, next)
   if (output !== text) writeAtomic(cli, output)
-  for (const edit of serverEdits) writeAtomic(edit.file, edit.text)
+  for (const edit of serverEdits) {
+    if (action === "install" && existsSync(edit.file) && !existsSync(`${edit.file}.before-opencode-alarm`))
+      writeAtomic(`${edit.file}.before-opencode-alarm`, readFileSync(edit.file, "utf8"))
+    writeAtomic(edit.file, edit.text)
+  }
   removeLegacy(configDir, home)
-  if (action === "uninstall") rmSync(backup, { force: true })
-  console.log(action === "install" ? `已注册 ${entry}\n重新打开 OpenCode 终端后运行 /alarm-test。` : "已卸载通知插件；其他配置保留。")
+  if (action === "uninstall") {
+    rmSync(backup, { force: true })
+    for (const file of serverFiles) rmSync(`${file}.before-opencode-alarm`, { force: true })
+  }
+  console.log(action === "install" ? `已注册 ${entry}\n运行 opencode reload 载入服务端插件，再重新打开 OpenCode 终端并运行 /alarm-test。` : "已卸载通知插件；其他配置保留。")
 }
 
 if (import.meta.main) {
@@ -130,7 +145,9 @@ if (import.meta.main) {
   const flag = args.indexOf("--config-dir")
   if (flag >= 0 && !args[flag + 1]) throw new Error("--config-dir 缺少路径")
   const configDir = flag >= 0 ? resolve(args[flag + 1]) : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
-  const previous = plugins(readConfig(join(configDir, "cli.json")).data).find(isAlarm)
+  const canonical = existsSync(join(configDir, "opencode.jsonc")) ? "opencode.jsonc" : "opencode.json"
+  const previous = plugins(readConfig(join(configDir, canonical)).data).find(isAlarm)
+    || plugins(readConfig(join(configDir, "cli.json")).data).find(isAlarm)
   const previousOptions = previous && typeof previous === "object" && "options" in previous ? previous.options as Record<string, unknown> : {}
   const agentDir = typeof previousOptions.agentsDir === "string" ? previousOptions.agentsDir : join(configDir, "agents")
   const bundleDir = typeof previousOptions.bundleDir === "string" ? previousOptions.bundleDir : flag >= 0 ? join(configDir, "alarm-apps") : defaultBundleDir
@@ -143,6 +160,8 @@ if (import.meta.main) {
   manage(args[0] || "audit", configDir, flag >= 0 ? configDir : homedir())
   if (args[0] === "uninstall") {
     await removeOwnedBundles(bundleDir)
+    if (typeof previousOptions.stateDir === "string") await removeDedupe(previousOptions.stateDir)
+    else if (flag < 0) await removeDedupe()
     if (flag < 0) rmSync(nativeRoot, { recursive: true, force: true })
   }
 }

@@ -1,4 +1,3 @@
-import { Plugin } from "@opencode/plugin/tui"
-import { setupAlarm } from "./alarm"
-
-export default Plugin.define({ id: "opencode.alarm", setup: setupAlarm })
+import { Plugin } from "@opencode/plugin"
+import { setupServer } from "./server"
+export default Plugin.define({ id: "opencode.alarm", setup: setupServer })
