@@ -1,94 +1,78 @@
-import { createServer, request } from "node:http"
 import { randomBytes } from "node:crypto"
-import { chmod, mkdtemp, rm } from "node:fs/promises"
-import { existsSync } from "node:fs"
-import { join, basename, dirname, resolve } from "node:path"
-import { tmpdir } from "node:os"
 
-export type Presence = { id: string; socket: string; token: string; roots: string[]; current?: string; focused: boolean }
-export type Destination = { sessionID: string; rootID: string }
+// What a terminal window reports about itself while it is open.
+export type Presence = { id: string; roots: string[]; current?: string; focused: boolean }
 
 export function validPresence(value: unknown): value is Presence {
   const p = value as Presence | undefined
-  return !!p && /^[0-9a-f]{32}$/.test(p.id) && /^[0-9a-f]{48}$/.test(p.token)
-    && typeof p.socket === "string" && basename(p.socket) === "window.sock"
-    && /^opencode-alarm-window-[\w-]+$/.test(basename(dirname(p.socket)))
-    && resolve(dirname(dirname(p.socket))) === resolve(tmpdir())
-    && Array.isArray(p.roots) && p.roots.length <= 256 && p.roots.every(id => typeof id === "string" && id.length <= 256)
-    && (p.current === undefined || typeof p.current === "string") && typeof p.focused === "boolean"
+  return !!p && typeof p === "object"
+    && typeof p.id === "string" && /^[0-9a-f]{32}$/.test(p.id)
+    && Array.isArray(p.roots) && p.roots.length <= 256
+    && p.roots.every(root => typeof root === "string" && root.length <= 256)
+    && (p.current === undefined || typeof p.current === "string")
+    && typeof p.focused === "boolean"
 }
 
-export async function requestWindow(p: Presence, destination: Destination): Promise<boolean> {
-  if (!existsSync(p.socket)) return false
-  return new Promise(resolve => {
-    const req = request({ socketPath: p.socket, path: "/" + p.token, method: "POST", timeout: 1500 }, res => {
-      res.resume()
-      resolve(res.statusCode === 204)
-    })
-    // Once delivery is uncertain, do not activate a second window as well.
-    req.on("timeout", () => { resolve(true); req.destroy() })
-    req.on("error", (error: NodeJS.ErrnoException) => resolve(!["ECONNREFUSED", "ENOENT"].includes(error.code || "")))
-    req.end(JSON.stringify(destination))
-  })
-}
+// A window that has not reported for this long is treated as closed.
+const lease = 15_000
 
-export function createWindows(send = requestWindow, now = Date.now) {
+/** The server's view of every open window. Windows renew their entry with a heartbeat. */
+export function createWindows(now = Date.now) {
   const clients = new Map<string, Presence & { updated: number; owner: symbol }>()
   function live() {
-    for (const [id, p] of clients) if (now() - p.updated > 15_000) clients.delete(id)
+    for (const [id, client] of clients) if (now() - client.updated > lease) clients.delete(id)
     return [...clients.values()]
   }
   return {
-    put(p: Presence, owner: symbol) { clients.set(p.id, { ...p, updated: now(), owner }) },
+    put(presence: Presence, owner: symbol) { clients.set(presence.id, { ...presence, updated: now(), owner }) },
     forget(id: string) { clients.delete(id) },
-    removeOwner(owner: symbol) { for (const [id, p] of clients) if (p.owner === owner) clients.delete(id) },
-    focused(sessionID: string) { return live().some(p => p.focused && p.current === sessionID) },
-    async activate(destination: Destination) {
-      for (const p of live().filter(p => p.roots.includes(destination.rootID))) {
-        if (await send(p, destination)) return true
+    removeOwner(owner: symbol) { for (const [id, client] of clients) if (client.owner === owner) clients.delete(id) },
+    /** Is a focused window showing this exact session? */
+    focused(sessionID: string) { return live().some(client => client.focused && client.current === sessionID) },
+    /** Does this window currently have the root session open? */
+    holds(id: string, rootID: string) { return live().some(client => client.id === id && client.roots.includes(rootID)) },
+  }
+}
+
+export type Activation = { requestID: string; claimed: Promise<string | undefined>; cancel: () => void }
+
+/**
+ * One clicked notification. Every window that holds the session may claim it; the first
+ * valid claim wins and the rest are told no, so exactly one window reacts.
+ */
+export function createActivations(timeout = 1500) {
+  const pending = new Map<string, { rootID: string; settle: (id: string | undefined) => void; timer: ReturnType<typeof setTimeout> }>()
+  return {
+    open(rootID: string): Activation {
+      const requestID = randomBytes(16).toString("hex")
+      let settle: (id: string | undefined) => void = () => {}
+      const claimed = new Promise<string | undefined>(resolve => { settle = resolve })
+      const timer = setTimeout(() => { pending.delete(requestID); settle(undefined) }, timeout)
+      pending.set(requestID, { rootID, settle, timer })
+      const cancel = () => {
+        if (!pending.delete(requestID)) return
+        clearTimeout(timer)
+        settle(undefined)
       }
-      return false
+      return { requestID, claimed, cancel }
+    },
+    claim(requestID: string, id: string, holds: (id: string, rootID: string) => boolean): boolean {
+      const request = pending.get(requestID)
+      if (!request || !holds(id, request.rootID)) return false
+      pending.delete(requestID)
+      clearTimeout(request.timer)
+      request.settle(id)
+      return true
     },
   }
 }
 
-// Location-scoped server plugins share the current server process's window list.
-const symbol = Symbol.for("opencode.alarm.windows.v3")
-const globals = globalThis as typeof globalThis & { [symbol]?: ReturnType<typeof createWindows> }
-export function serverWindows() { return globals[symbol] ??= createWindows() }
+export type Runtime = { windows: ReturnType<typeof createWindows>; activations: ReturnType<typeof createActivations> }
 
-export async function createWindowBridge(activate: (destination: Destination) => Promise<boolean>) {
-  const directory = await mkdtemp(join(tmpdir(), "opencode-alarm-window-"))
-  await chmod(directory, 0o700)
-  const socket = join(directory, "window.sock")
-  const token = randomBytes(24).toString("hex")
-  const id = randomBytes(16).toString("hex")
-  const server = createServer(async (req, res) => {
-    if (req.method !== "POST" || req.url !== "/" + token) { res.writeHead(404).end(); return }
-    let body = ""
-    try {
-      for await (const chunk of req) {
-        body += chunk.toString()
-        if (body.length > 4096) { res.writeHead(413).end(); return }
-      }
-      const input = JSON.parse(body)
-      if (typeof input.sessionID !== "string" || typeof input.rootID !== "string") { res.writeHead(400).end(); return }
-      const accepted = await activate(input)
-      res.writeHead(accepted ? 204 : 410).end()
-    } catch { res.writeHead(500).end() }
-  })
-  try {
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve) })
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true })
-    throw error
-  }
-  return {
-    id, socket, token,
-    async dispose() {
-      server.closeAllConnections()
-      await new Promise<void>(resolve => server.close(() => resolve()))
-      await rm(directory, { recursive: true, force: true })
-    },
-  }
+// OpenCode loads one server plugin instance per location. They share this state so a
+// window registered in one location can answer a click that another location handled.
+const key = Symbol.for("opencode.alarm.runtime.v4")
+const globals = globalThis as typeof globalThis & { [key]?: Runtime }
+export function sharedRuntime(): Runtime {
+  return globals[key] ??= { windows: createWindows(), activations: createActivations() }
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { exec } from "../src/process"
 
 test("separate processes atomically reserve the same notice across restarts", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "alarm-test-dedupe-"))
+  const directory = await mkdtemp(join(tmpdir(), "alarm-dedupe-"))
   const module = join(import.meta.dir, "../src/dedupe.ts")
   const code = `import { createDedupe } from ${JSON.stringify(module)};
     import { appendFile } from "node:fs/promises";

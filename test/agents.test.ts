@@ -7,7 +7,7 @@ import { createRegistry } from "../src/bundles"
 import { argument } from "../src/macos"
 
 test("agents are live Markdown data: add, edit color, delete without reinstall", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "alarm-test-agents-"))
+  const dir = await mkdtemp(join(tmpdir(), "alarm-agents-"))
   const root = join(dir, "bundles")
   const built: Array<{ name: string; color: string }> = []
   const registry = createRegistry(dir, root, async (agent) => { built.push(agent); return "stub" })
@@ -25,7 +25,7 @@ test("agents are live Markdown data: add, edit color, delete without reinstall",
 })
 
 test("missing/invalid frontmatter and absent directories have a neutral fallback", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "alarm-test-agents-"))
+  const dir = await mkdtemp(join(tmpdir(), "alarm-agents-"))
   try {
     await writeFile(join(dir, "one.md"), "# no frontmatter")
     await writeFile(join(dir, "two.md"), '---\ncolor: "not-a-color"\n---\n')

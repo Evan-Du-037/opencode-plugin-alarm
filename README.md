@@ -37,9 +37,9 @@ npm ci
 opencode reload
 ```
 
-Then **close and reopen every existing OpenCode TUI window** and run `/alarm-test` in a chat. Older TUI instances may still send notifications themselves; reopening all of them completes the migration.
+Then **close and reopen every existing OpenCode TUI window**. Older TUI instances may still send notifications themselves; reopening all of them completes the migration.
 
-The installer registers the server entry point in `~/.config/opencode/opencode.json(c)` and the TUI entry point in `cli.json`, and disables the built-in `opencode.notifications` plugin. It changes only plugin-related entries, preserves other settings, and creates a `.before-opencode-alarm` backup before the first modification. Notification options from older CLI plugin entries are migrated to the server entry.
+The installer registers the server entry point in `~/.config/opencode/opencode.json(c)` and disables the built-in `opencode.notifications` plugin in `cli.json`. The CLI loads the TUI half of every plugin its server loads, so it keeps no entry of its own; an older CLI entry is removed and its notification options are migrated to the server entry. It changes only plugin-related entries, preserves other settings and comments, and creates a `.before-opencode-alarm` backup before the first modification.
 
 Installation also removes legacy v1 JavaScript, fixed images, notifier files, and old logs. The plugin loads its code directly from this project directory, so keep the directory in place.
 
@@ -97,7 +97,7 @@ npm run audit
 npm run test:notification
 ```
 
-The last command checks only system notification display and the assistant icon; clicking it has no additional effect. The `/alarm-test` chat command sends a notification through the actual server RPC to test the complete return-to-session flow. Automated tests cover competition between processes, distinct messages with identical text, notifications without windows, selecting one of multiple windows, windows closing after delivery, focus handling, permission deduplication, dynamic agent files, and configuration migration.
+The last command checks only system notification display and the assistant icon; clicking it has no additional effect. Automated tests cover competition between processes, distinct messages with identical text, notifications without windows, selecting one of multiple windows, windows closing after delivery, focus handling, permission deduplication, dynamic agent files, and configuration migration.
 
 Close all TUI clients before uninstalling, then run:
 

@@ -37,9 +37,9 @@ npm ci
 opencode reload
 ```
 
-随后**退出并重新打开所有已有 OpenCode TUI 窗口**，在聊天中运行 `/alarm-test`。升级前的旧 TUI 实例仍可能自行发送通知，全部重开才能完整切换到新机制。
+随后**退出并重新打开所有已有 OpenCode TUI 窗口**。升级前的旧 TUI 实例仍可能自行发送通知，全部重开才能完整切换到新机制。
 
-安装器在 `~/.config/opencode/opencode.json(c)` 注册服务端入口，在 `cli.json` 注册 TUI 入口，同时禁用内置 `opencode.notifications`。配置只改插件相关条目，保留其他设置，首次修改前保留 `.before-opencode-alarm` 备份。旧版放在 CLI 条目中的通知选项会迁移到服务端条目。
+安装器在 `~/.config/opencode/opencode.json(c)` 注册服务端入口，并在 `cli.json` 禁用内置 `opencode.notifications`。CLI 会加载服务端所加载插件的 TUI 半边，因此不再保留自己的条目；旧版 CLI 条目会被移除，其中的通知选项迁移到服务端条目。配置只改插件相关条目，保留其他设置和注释，首次修改前保留 `.before-opencode-alarm` 备份。
 
 安装还会清理 v1 的旧 JS、固定图片、通知器和旧日志。代码直接从项目目录加载，请保留该目录。
 
@@ -97,7 +97,7 @@ npm run audit
 npm run test:notification
 ```
 
-最后一条仅验证系统显示及 assistant 图标，点击没有额外行为。聊天中的 `/alarm-test` 通过实际服务端 RPC 发通知，用于完整回跳验收。自动化测试覆盖多进程竞争、同内容不同消息、无窗口通知、多个窗口选一、发送后关闭窗口、焦点、权限去重、动态 agent 文件和配置迁移。
+最后一条仅验证系统显示及 assistant 图标，点击没有额外行为。自动化测试覆盖多进程竞争、同内容不同消息、无窗口通知、多个窗口选一、发送后关闭窗口、焦点、权限去重、动态 agent 文件和配置迁移。
 
 卸载前关闭各个 TUI，然后执行：
 

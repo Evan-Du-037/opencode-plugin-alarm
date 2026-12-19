@@ -14,11 +14,11 @@ export function plainText(text: string, limit = 120): string {
   return chars.length > limit ? chars.slice(0, limit).join("") + "…" : clean
 }
 
-export type AlarmOptions = { completionWhen: "blurred" | "always"; sound: boolean; subagents: boolean; previewLength: number }
+export type AlarmOptions = { completionWhen: "blurred" | "always"; sound: boolean; previewLength: number }
 export function options(input: Record<string, unknown>): AlarmOptions {
   return {
     completionWhen: input.completionWhen === "always" ? "always" : "blurred",
-    sound: input.sound !== false, subagents: input.subagents !== false,
+    sound: input.sound !== false,
     previewLength: typeof input.previewLength === "number" && Number.isFinite(input.previewLength)
       ? Math.max(20, Math.min(240, Math.floor(input.previewLength))) : 120,
   }
@@ -39,7 +39,10 @@ export function createAlarm(input: Record<string, unknown>, deps: Dependencies) 
   async function send(kind: keyof typeof labels, sessionID: string | undefined, body: string, key: string, agent?: string, title?: string) {
     const session = sessionID ? await deps.session(sessionID) : undefined
     if (deps.signal.aborted) return
-    if ((kind === "done" || kind === "error") && session?.parentID && !config.subagents) return
+    // Only the main agent's own completion or failure is worth a popup. A subagent
+    // finishing is noise: its result is already on its way back to the main agent.
+    // Permission requests and questions from a subagent still notify, because they block.
+    if ((kind === "done" || kind === "error") && session?.parentID) return
     await deps.dedupe.run(key, async () => {
       if (deps.signal.aborted) throw new Error("通知插件已卸载")
       if (kind === "done" && config.completionWhen === "blurred" && sessionID && deps.focused(sessionID)) return
@@ -75,11 +78,6 @@ export function createAlarm(input: Record<string, unknown>, deps: Dependencies) 
             form.title || "请回到 OpenCode 回答问题", `form:${form.id}`, undefined, form.title)
         }
       }
-    },
-    async test(sessionID?: string) {
-      const session = sessionID ? await deps.session(sessionID) : undefined
-      await deps.notify("OpenCode Alarm", "点击返回一个仍打开此会话的窗口；没有窗口则仅关闭通知。", config.sound, deps.signal,
-        { sessionID, agent: session?.agent || "assistant" })
     },
   }
 }

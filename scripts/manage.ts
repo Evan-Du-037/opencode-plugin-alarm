@@ -5,11 +5,13 @@ import { pathToFileURL } from "node:url"
 import { setupNative, nativeRoot } from "./setup-native"
 import { createRegistry, removeOwnedBundles, defaultBundleDir } from "../src/bundles"
 import { removeDedupe } from "../src/dedupe"
-import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
+import { applyEdits, createScanner, modify, parse, parseTree, SyntaxKind, type Node, type ParseError } from "jsonc-parser"
 
 export const entry = pathToFileURL(resolve(import.meta.dir, "..")).href
 const disabledBuiltin = "-opencode.notifications"
 const agents = ["build", "plan", "explore", "general", "research"]
+const formatting = { insertSpaces: true, tabSize: 2, eol: "\n" }
+const trivia = new Set<SyntaxKind>([SyntaxKind.Trivia, SyntaxKind.LineBreakTrivia, SyntaxKind.LineCommentTrivia, SyntaxKind.BlockCommentTrivia])
 
 export function readConfig(file: string): { text: string; data: Record<string, unknown> } {
   const text = existsSync(file) ? readFileSync(file, "utf8") : "{}\n"
@@ -37,8 +39,86 @@ function plugins(data: Record<string, unknown>, key = "plugins"): unknown[] {
   return data[key]
 }
 
-export function updatePlugins(text: string, values: unknown[], key = "plugins"): string {
-  return applyEdits(text, modify(text, [key], values, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" } }))
+function entries(data: Record<string, unknown>, key: string): unknown[] | undefined {
+  return Array.isArray(data[key]) ? data[key] as unknown[] : undefined
+}
+
+function arrayNode(text: string, key: string): Node | undefined {
+  const tree = parseTree(text, [], { allowTrailingComma: true })
+  const property = tree?.children?.find(child => child.type === "property" && child.children?.[0]?.value === key)
+  const value = property?.children?.[1]
+  return value?.type === "array" ? value : undefined
+}
+
+// The comma that follows the value ending at `from`, skipping comments and whitespace.
+function commaAfter(text: string, from: number): number {
+  const scanner = createScanner(text, false)
+  scanner.setPosition(from)
+  for (let token = scanner.scan(); token !== SyntaxKind.EOF; token = scanner.scan()) {
+    if (token === SyntaxKind.CommaToken) return scanner.getTokenOffset()
+    if (!trivia.has(token)) break
+  }
+  return -1
+}
+
+// [start, end) widened to whole lines when the text sits on lines of its own.
+function ownLines(text: string, start: number, end: number) {
+  let from = start
+  let to = end
+  while (from > 0 && (text[from - 1] === " " || text[from - 1] === "\t")) from--
+  if (from === 0 || text[from - 1] === "\n") start = from
+  while (to < text.length && (text[to] === " " || text[to] === "\t")) to++
+  if (text[to] === "\n") end = to + 1
+  else if (text[to] === "\r" && text[to + 1] === "\n") end = to + 2
+  return { offset: start, length: end - start, content: "" }
+}
+
+// Removes one array entry by text range, so comments written next to it survive.
+function removeEntry(text: string, key: string, index: number): string {
+  const children = arrayNode(text, key)?.children
+  const node = children?.[index]
+  if (!children || !node) return text
+  const start = node.offset
+  const end = node.offset + node.length
+  if (children[index + 1]) {
+    const comma = commaAfter(text, end)
+    return applyEdits(text, [ownLines(text, start, comma < 0 ? end : comma + 1)])
+  }
+  const previous = children[index - 1]
+  const comma = previous ? commaAfter(text, previous.offset + previous.length) : -1
+  const edits = comma >= 0 ? [{ offset: comma, length: 1, content: "" }] : []
+  return applyEdits(text, [...edits, ownLines(text, start, end)])
+}
+
+function insertEntry(text: string, key: string, value: unknown): string {
+  if (!arrayNode(text, key)) return applyEdits(text, modify(text, [key], [value], { formattingOptions: formatting }))
+  return applyEdits(text, modify(text, [key, -1], value, { formattingOptions: formatting, isArrayInsertion: true }))
+}
+
+/**
+ * Turns the array at `key` from `current` into `next`, which must be `current` with some
+ * entries dropped and new ones appended. Entries are removed and added one by one instead
+ * of rewriting the array, so comments inside it stay where they were.
+ */
+export function updateEntries(text: string, key: string, current: unknown[], next: unknown[]): string {
+  const drop: number[] = []
+  let kept = 0
+  current.forEach((value, index) => {
+    if (kept < next.length && JSON.stringify(value) === JSON.stringify(next[kept])) kept++
+    else drop.push(index)
+  })
+  let updated = text
+  for (const index of drop.reverse()) updated = removeEntry(updated, key, index)
+  for (const value of next.slice(kept)) updated = insertEntry(updated, key, value)
+  return updated
+}
+
+// True when nothing but an empty plugin list would remain, so a file this installer
+// created can be removed again instead of being left behind.
+function emptyConfig(text: string): boolean {
+  const data = parse(text) as Record<string, unknown> | undefined
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false
+  return Object.entries(data).every(([key, value]) => key === "plugins" && Array.isArray(value) && value.length === 0)
 }
 
 function writeAtomic(file: string, text: string) {
@@ -85,59 +165,74 @@ function removeLegacy(configDir: string, home: string) {
 export function manage(action: string, configDir: string, home = homedir()) {
   if (!["audit", "install", "uninstall"].includes(action)) throw new Error("用法：bun scripts/manage.ts audit|install|uninstall [--config-dir PATH]")
   const cli = join(configDir, "cli.json")
-  const backup = `${cli}.before-opencode-alarm`
-  const { text, data } = readConfig(cli)
-  const current = plugins(data)
-  const legacy = legacyFiles(configDir, home)
-  const serverFiles = [...new Set([join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"), join(home, ".opencode/opencode.json"), join(home, ".opencode/opencode.jsonc")])]
+  const cliBackup = `${cli}.before-opencode-alarm`
   const serverFile = existsSync(join(configDir, "opencode.jsonc")) ? join(configDir, "opencode.jsonc") : join(configDir, "opencode.json")
-  const previous = current.find(isAlarm)
+  const serverFiles = [...new Set([serverFile, join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"), join(home, ".opencode/opencode.json"), join(home, ".opencode/opencode.jsonc")])]
+
+  // Parse every affected file before deleting or changing anything. Keep original formatting/comments.
+  const original = readConfig(cli)
+  const current = plugins(original.data)
+  const servers = serverFiles.filter(existsSync).map(file => ({ file, ...readConfig(file) }))
+  const legacy = legacyFiles(configDir, home)
+  const previous = [...servers.flatMap(server => plugins(server.data)), ...current].find(isAlarm)
   const oldOptions = previous && typeof previous === "object" && "options" in previous ? previous.options : {}
+
   if (action === "audit") {
-    console.log(JSON.stringify({ cli, entry, installed: current.filter(isAlarm), serverInstalled: serverFiles.filter(existsSync).flatMap(file => plugins(readConfig(file).data).filter(isAlarm).map(value => ({ file, value }))), builtinDisabled: current.includes(disabledBuiltin), legacy }, null, 2))
+    console.log(JSON.stringify({
+      cli, server: serverFile, entry,
+      serverInstalled: servers.flatMap(server => plugins(server.data).filter(isAlarm).map(value => ({ file: server.file, value }))),
+      cliInstalled: current.filter(isAlarm),
+      builtinDisabled: current.includes(disabledBuiltin),
+      legacy,
+    }, null, 2))
     return
   }
 
-  // Parse every affected config before deleting anything. Keep original formatting/comments.
+  // The server registration is the only one needed: the CLI loads the TUI half of every
+  // plugin its server loads. Options from an older CLI entry are migrated to the server entry.
   const serverEdits: Array<{ file: string; text: string }> = []
-  for (const file of serverFiles) {
-    if (!existsSync(file) && !(action === "install" && file === serverFile)) continue
-    const original = readConfig(file)
-    let updated = original.text
+  for (const server of servers) {
+    const canonical = server.file === serverFile
+    const registered = plugins(server.data).filter(isAlarm)
+    // Already registered with this exact package: leave the entry, its options and its position untouched.
+    if (canonical && action === "install" && registered.length === 1 && target(registered[0]) === entry) continue
+    let updated = server.text
     for (const key of ["plugin", "plugins"]) {
-      const values = plugins(original.data, key)
-      if (values.some(isAlarm)) updated = updatePlugins(updated, values.filter(value => !isAlarm(value)), key)
+      const values = entries(server.data, key)
+      if (values) updated = updateEntries(updated, key, values, values.filter(value => !isAlarm(value)))
     }
-    if (action === "install" && file === serverFile) {
-      const existing = plugins(original.data).find(isAlarm)
-      const options = existing && typeof existing === "object" && "options" in existing ? existing.options : oldOptions
-      updated = updatePlugins(updated, [...plugins(original.data).filter(value => !isAlarm(value)), { package: entry, options }])
+    if (canonical && action === "install") {
+      const existing = registered.find(value => typeof value === "object" && value !== null && "options" in value) as { options?: unknown } | undefined
+      updated = insertEntry(updated, "plugins", { package: entry, options: existing?.options ?? oldOptions })
     }
-    if (updated !== original.text) serverEdits.push({ file, text: updated })
+    if (updated !== server.text) serverEdits.push({ file: server.file, text: updated })
   }
+  if (action === "install" && !existsSync(serverFile)) serverEdits.push({ file: serverFile, text: insertEntry("{}\n", "plugins", { package: entry, options: oldOptions }) })
 
+  // The CLI keeps no entry of its own; it only keeps the built-in notifier disabled.
   let next = current.filter(value => !isAlarm(value))
   if (action === "install") {
-    if (!existsSync(backup)) writeAtomic(backup, text)
     if (!next.includes(disabledBuiltin)) next.push(disabledBuiltin)
-    next.push({ package: entry, options: {} })
-  } else if (existsSync(backup)) {
-    const before = plugins(readConfig(backup).data)
+  } else if (existsSync(cliBackup)) {
+    const before = plugins(readConfig(cliBackup).data)
     if (!before.includes(disabledBuiltin)) next = next.filter(value => value !== disabledBuiltin)
   }
-  const output = updatePlugins(text, next)
-  if (output !== text) writeAtomic(cli, output)
+  const output = updateEntries(original.text, "plugins", current, next)
+
+  if (action === "install" && !existsSync(cliBackup)) writeAtomic(cliBackup, original.text)
+  if (output !== original.text) writeAtomic(cli, output)
   for (const edit of serverEdits) {
-    if (action === "install" && existsSync(edit.file) && !existsSync(`${edit.file}.before-opencode-alarm`))
-      writeAtomic(`${edit.file}.before-opencode-alarm`, readFileSync(edit.file, "utf8"))
+    const backup = `${edit.file}.before-opencode-alarm`
+    if (action === "uninstall" && !existsSync(backup) && emptyConfig(edit.text)) { rmSync(edit.file, { force: true }); continue }
+    if (action === "install" && existsSync(edit.file) && !existsSync(backup)) writeAtomic(backup, readFileSync(edit.file, "utf8"))
     writeAtomic(edit.file, edit.text)
   }
   removeLegacy(configDir, home)
   if (action === "uninstall") {
-    rmSync(backup, { force: true })
+    rmSync(cliBackup, { force: true })
     for (const file of serverFiles) rmSync(`${file}.before-opencode-alarm`, { force: true })
   }
-  console.log(action === "install" ? `已注册 ${entry}\n运行 opencode reload 载入服务端插件，再重新打开 OpenCode 终端并运行 /alarm-test。` : "已卸载通知插件；其他配置保留。")
+  console.log(action === "install" ? `已注册 ${entry}\n服务端会自动重新加载插件；请重新打开所有 OpenCode 终端窗口。` : "已卸载通知插件；其他配置保留。")
 }
 
 if (import.meta.main) {

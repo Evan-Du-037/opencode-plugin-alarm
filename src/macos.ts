@@ -15,9 +15,21 @@ export function notificationArgs(title: string, message: string, sound: boolean,
   return args
 }
 
-export function createDesktop(options: Record<string, unknown>, onClick: (sessionID?: string) => Promise<void>) {
-  const registry = createRegistry(typeof options.agentsDir === "string" ? options.agentsDir : undefined,
+type Registry = Pick<ReturnType<typeof createRegistry>, "get" | "dispose">
+
+/**
+ * Sends macOS notifications through a per-agent copy of terminal-notifier, so the
+ * notification shows that agent's icon. A click runs a one-use command that calls back
+ * into `onClick` over a private Unix socket.
+ */
+export function createDesktop(
+  options: Record<string, unknown>,
+  onClick: (sessionID?: string) => Promise<void>,
+  overrides: { run?: typeof exec; registry?: Registry } = {},
+) {
+  const registry = overrides.registry ?? createRegistry(typeof options.agentsDir === "string" ? options.agentsDir : undefined,
     typeof options.bundleDir === "string" ? options.bundleDir : undefined)
+  const run = overrides.run ?? exec
   let stopped = false
   let clicks: ReturnType<typeof createClickServer> | undefined
   return {
@@ -26,7 +38,7 @@ export function createDesktop(options: Record<string, unknown>, onClick: (sessio
       clicks ??= createClickServer(async id => { if (!stopped) await onClick(id) })
       const [{ app }, click] = await Promise.all([registry.get(target.agent), clicks])
       if (stopped || signal.aborted) throw new Error("通知插件已卸载")
-      await exec(join(app, "Contents/MacOS/terminal-notifier"),
+      await run(join(app, "Contents/MacOS/terminal-notifier"),
         notificationArgs(title, message, sound, target.sessionID ? click.command(target.sessionID) : undefined), { signal, timeout: 30_000 })
     }) satisfies Notify,
     async dispose() {

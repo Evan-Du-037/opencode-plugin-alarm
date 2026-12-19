@@ -1,76 +1,68 @@
 import { test, expect } from "bun:test"
-import { createWindowBridge, createWindows, requestWindow, validPresence, type Presence } from "../src/windows"
-import { createClickServer } from "../src/click"
+import { createActivations, createWindows, validPresence, type Presence } from "../src/windows"
 import { notificationArgs } from "../src/macos"
-import { exec } from "../src/process"
 
-const destination = { sessionID: "child", rootID: "parent" }
-const presence = (id: string): Presence => ({ id, socket: "stub", token: "stub", roots: ["parent"], current: "child", focused: false })
+const presence = (id: string): Presence => ({ id, roots: ["parent"], current: "child", focused: false })
 
-test("zero windows is a no-op; two matching windows activate exactly one", async () => {
-  const calls: string[] = []
-  const windows = createWindows(async p => { calls.push(p.id); return true })
-  expect(await windows.activate(destination)).toBe(false)
-  expect(calls).toHaveLength(0)
-  windows.put(presence("one"), Symbol()); windows.put(presence("two"), Symbol())
-  expect(await windows.activate(destination)).toBe(true)
-  expect(calls).toEqual(["one"])
+test("presence is accepted only in the documented shape", () => {
+  const id = "a".repeat(32)
+  expect(validPresence(presence(id))).toBe(true)
+  expect(validPresence({ ...presence(id), current: undefined })).toBe(true)
+  expect(validPresence({ ...presence(id), focused: "yes" })).toBe(false)
+  expect(validPresence({ ...presence(id), id: "short" })).toBe(false)
+  expect(validPresence({ ...presence(id), roots: [1] })).toBe(false)
+  expect(validPresence({ ...presence(id), roots: "parent" })).toBe(false)
+  expect(validPresence(undefined)).toBe(false)
+  expect(validPresence(null)).toBe(false)
 })
 
-test("closed or expired windows are skipped; unrelated sessions never get activated", async () => {
+test("windows expire without a heartbeat, and focus and ownership follow the window", () => {
   let now = 0
-  const calls: string[] = []
-  const windows = createWindows(async p => { calls.push(p.id); return p.id === "two" }, () => now)
-  windows.put(presence("one"), Symbol()); windows.put(presence("two"), Symbol())
-  expect(await windows.activate(destination)).toBe(true)
-  expect(calls).toEqual(["one", "two"])
-  expect(await windows.activate({ sessionID: "other", rootID: "other" })).toBe(false)
-  now = 15_001
-  expect(await windows.activate(destination)).toBe(false)
-})
-
-test("focus and ownership are shared across location-scoped plugin instances", () => {
-  const windows = createWindows()
+  const windows = createWindows(() => now)
   const first = Symbol(), second = Symbol()
   windows.put({ ...presence("one"), focused: true }, first)
   windows.put(presence("two"), second)
   expect(windows.focused("child")).toBe(true)
+  expect(windows.focused("other")).toBe(false)
+  expect(windows.holds("one", "parent")).toBe(true)
+  expect(windows.holds("two", "parent")).toBe(true)
+  expect(windows.holds("two", "missing")).toBe(false)
+  expect(windows.holds("missing", "parent")).toBe(false)
+
   windows.removeOwner(first)
   expect(windows.focused("child")).toBe(false)
+  expect(windows.holds("one", "parent")).toBe(false)
+
+  now = 15_001
+  expect(windows.holds("two", "parent")).toBe(false)
+  windows.put(presence("two"), second)
+  expect(windows.holds("two", "parent")).toBe(true)
   windows.forget("two")
+  expect(windows.holds("two", "parent")).toBe(false)
 })
 
-test("actual click resolves windows at click time, and a closed tab does nothing", async () => {
-  const activated: string[] = []
-  let open = true
-  const bridge = await createWindowBridge(async input => {
-    if (!open) return false
-    activated.push(input.sessionID)
-    return true
-  })
-  const p = { ...bridge, roots: ["parent"], current: "child", focused: false }
-  const windows = createWindows()
-  const clicks = await createClickServer(async sessionID => { await windows.activate({ sessionID: sessionID!, rootID: "parent" }) })
-  try {
-    expect(validPresence(p)).toBe(true)
-    windows.put(p, Symbol())
-    await exec("/bin/sh", ["-c", clicks.command("child")])
-    await Bun.sleep(20)
-    expect(activated).toEqual(["child"])
-    const beforeClosing = clicks.command("child")
-    open = false
-    await exec("/bin/sh", ["-c", beforeClosing])
-    await Bun.sleep(20)
-    expect(activated).toEqual(["child"])
-    windows.forget(p.id)
-    await exec("/bin/sh", ["-c", clicks.command("child")])
-    await Bun.sleep(20)
-    expect(activated).toEqual(["child"])
-    expect(await requestWindow({ ...p, token: "wrong" }, destination)).toBe(false)
-  } finally { await clicks.dispose(); await bridge.dispose() }
+test("the first window that holds the session wins a click; nobody else can take it", async () => {
+  const activations = createActivations(50)
+  const holds = (id: string) => id === "one" || id === "two"
+  const request = activations.open("parent")
+  expect(activations.claim(request.requestID, "three", holds)).toBe(false)
+  expect(activations.claim("unknown", "one", holds)).toBe(false)
+  expect(activations.claim(request.requestID, "two", holds)).toBe(true)
+  expect(activations.claim(request.requestID, "one", holds)).toBe(false)
+  expect(await request.claimed).toBe("two")
 })
 
-test("notification command never unconditionally activates or opens an application", () => {
+test("a click nobody claims times out, and a cancelled click resolves at once", async () => {
+  const activations = createActivations(20)
+  const request = activations.open("parent")
+  expect(await request.claimed).toBeUndefined()
+  expect(activations.claim(request.requestID, "one", () => true)).toBe(false)
+  const cancelled = activations.open("parent")
+  cancelled.cancel()
+  expect(await cancelled.claimed).toBeUndefined()
+})
+
+test("notification arguments never unconditionally activate or open an application", () => {
   const args = notificationArgs("title", "message", true, "callback")
   expect(args).not.toContain("-activate")
   expect(args).not.toContain("-open")

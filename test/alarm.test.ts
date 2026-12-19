@@ -7,7 +7,7 @@ import { createAlarm, plainText } from "../src/alarm"
 import { createDedupe } from "../src/dedupe"
 
 async function fixture() {
-  const directory = await mkdtemp(join(tmpdir(), "alarm-test-events-"))
+  const directory = await mkdtemp(join(tmpdir(), "alarm-events-"))
   const notices: Array<{ title: string; message: string; agent?: string }> = []
   const state = { focused: false, messageID: "message-1", fail: false }
   const controller = new AbortController()
@@ -24,7 +24,7 @@ async function fixture() {
   }
   let seq = 0
   function event(type: string, data: unknown, id = `event-${++seq}`) { return { type, data, id } as OpenCodeEvent }
-  const done = () => event("session.execution.succeeded", { sessionID: "a" })
+  const done = (sessionID = "a") => event("session.execution.succeeded", { sessionID })
   return { directory, notices, state, instance, event, done, controller, dispose: () => rm(directory, { recursive: true, force: true }) }
 }
 
@@ -75,14 +75,21 @@ test("permission requests dedupe by request ID but distinct requests are preserv
   } finally { await f.dispose() }
 })
 
-test("subagent completions can be disabled without suppressing their permissions", async () => {
+test("only the main agent's completion and failure notify; a subagent's permission request still does", async () => {
   const f = await fixture()
   try {
-    const alarm = f.instance({ subagents: false })
-    await alarm.event(f.event("session.execution.succeeded", { sessionID: "child" }))
+    const alarm = f.instance()
+    await alarm.event(f.done("child"))
+    await alarm.event(f.event("session.execution.failed", { sessionID: "child", error: { type: "unknown", message: "失败" } }))
+    expect(f.notices).toHaveLength(0)
     await alarm.event(f.event("permission.asked", { id: "p1", sessionID: "child", action: "shell", resources: [] }))
     expect(f.notices).toHaveLength(1)
     expect(f.notices[0].title).toContain("需要权限")
+    await alarm.event(f.done("a"))
+    await alarm.event(f.event("session.execution.failed", { sessionID: "a", error: { type: "unknown", message: "失败" } }))
+    expect(f.notices).toHaveLength(3)
+    expect(f.notices[1].title).toContain("回复完成")
+    expect(f.notices[2].title).toContain("执行出错")
   } finally { await f.dispose() }
 })
 
@@ -91,7 +98,7 @@ test("interruptions are silent; failures and global forms notify and dedupe", as
   try {
     const alarm = f.instance()
     await alarm.event(f.event("session.execution.interrupted", { sessionID: "a" }))
-    const error = f.event("session.execution.failed", { sessionID: "a", error: { message: "失败" } })
+    const error = f.event("session.execution.failed", { sessionID: "a", error: { type: "unknown", message: "失败" } })
     await alarm.event(error); await alarm.event(error)
     const form = f.event("form.created", { form: { id: "f1", sessionID: "global", title: "选择方案" } })
     await alarm.event(form); await alarm.event(form)
@@ -111,15 +118,6 @@ test("failed sends release their claim; unloading prevents new sends", async () 
     f.state.messageID = "message-2"
     await f.instance().event(f.done())
     expect(f.notices).toHaveLength(1)
-  } finally { await f.dispose() }
-})
-
-test("test command bypasses focus and event deduplication", async () => {
-  const f = await fixture()
-  try {
-    f.state.focused = true
-    await f.instance().test("a"); await f.instance().test("a")
-    expect(f.notices).toHaveLength(2)
   } finally { await f.dispose() }
 })
 
