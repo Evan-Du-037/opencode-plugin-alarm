@@ -21,6 +21,10 @@ export async function readAgents(directory: string): Promise<Map<string, Agent>>
         const markdown = await readFile(join(folder, file.name), "utf8")
         const yaml = markdown.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
         const metadata = yaml ? parse(yaml) : {}
+        // Subagents never get a notification app: their completion is silent
+        // (see alarm.ts) and their permission requests fall back to the gray O.
+        // `disabled: true` marks non-agent files that OpenCode itself skips (e.g. a directory README).
+        if (metadata?.disabled === true || metadata?.mode === "subagent") continue
         const raw = metadata?.color
         const color = typeof raw === "string" && /^#[0-9a-f]{6}$/i.test(raw) ? raw.toLowerCase() : fallback.color
         result.set(agentName, { name: agentName, letter: Array.from(file.name)[0].toUpperCase(), color })

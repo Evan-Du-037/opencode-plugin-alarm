@@ -24,6 +24,24 @@ test("agents are live Markdown data: add, edit color, delete without reinstall",
   } finally { await registry.dispose(); await rm(dir, { recursive: true, force: true }) }
 })
 
+test("subagents and disabled files never get an app of their own", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alarm-agents-"))
+  const root = join(dir, "bundles")
+  const built: Array<{ name: string }> = []
+  const registry = createRegistry(dir, root, async (agent) => { built.push(agent); return "stub" })
+  try {
+    await writeFile(join(dir, "assistant.md"), '---\ncolor: "#f55c4b"\nmode: primary\n---\nPrompt')
+    await writeFile(join(dir, "glm.md"), '---\ncolor: "#2a2161"\nmode: subagent\n---\nPrompt')
+    await writeFile(join(dir, "README.md"), '---\ndisabled: true\n---\n# Notes')
+    expect((await registry.get("assistant")).agent).toEqual({ name: "assistant", letter: "A", color: "#f55c4b" })
+    expect((await registry.get("glm")).agent).toEqual(fallback)
+    expect((await registry.get("README")).agent).toEqual(fallback)
+    expect(built.some(agent => agent.name === "assistant")).toBe(true)
+    expect(built.some(agent => agent.name === "glm")).toBe(false)
+    expect(built.some(agent => agent.name === "README")).toBe(false)
+  } finally { await registry.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
 test("missing/invalid frontmatter and absent directories have a neutral fallback", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alarm-agents-"))
   try {

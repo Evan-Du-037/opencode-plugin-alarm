@@ -58,7 +58,7 @@ color: "#f55c4b"
 
 通知显示红色 **A**。文件名决定 agent 名称和大写首字母，六位十六进制 `color` 决定字母颜色。不需要手工准备图片，也没有固定 agent 清单。目录变化会触发刷新，每次发送前也会重新读取；增删 agent、修改颜色不需要重装或重启。缺少颜色时为灰色，找不到 Markdown 的 agent 显示灰色 **O**。
 
-macOS 通知左侧使用发送应用的图标，因此插件自动在 `~/Applications/OpenCode Alarm/` 生成各 agent 的轻量 `.app`；删除 agent 时清理对应应用。它们不是常驻服务，不出现在 Dock。不同 agent 首次发通知时可能需要各自允许一次系统通知权限。
+macOS 通知左侧使用发送应用的图标，因此插件自动在 `~/Applications/OpenCode Alarm/` 生成各主 agent（frontmatter 不是 `mode: subagent` 的文件；`disabled: true` 的文件同样跳过，与 OpenCode 行为一致）的轻量 `.app`，删除 agent 时清理对应应用。子 agent 不单独生成应用：其完成本就不提醒，权限请求用兜底的灰色 **O**。这些应用不是常驻服务，不出现在 Dock。不同 agent 首次发通知时可能需要各自允许一次系统通知权限。
 
 ## 配置
 
@@ -69,7 +69,6 @@ macOS 通知左侧使用发送应用的图标，因此插件自动在 `~/Applica
   "package": "file:///你的项目路径/opencode-plugin-alarm",
   "options": {
     "completionWhen": "blurred",
-    "subagents": true,
     "sound": true,
     "previewLength": 120
   }
@@ -79,7 +78,6 @@ macOS 通知左侧使用发送应用的图标，因此插件自动在 `~/Applica
 | 选项 | 默认值 | 含义 |
 | --- | --- | --- |
 | `completionWhen` | `"blurred"` | 没有前台窗口显示此会话时提醒完成；`"always"` 总是提醒。 |
-| `subagents` | `true` | 是否提醒子 agent 的完成和失败；权限请求仍提醒。 |
 | `sound` | `true` | 通知声音。 |
 | `previewLength` | `120` | 正文预览长度，范围 20–240。 |
 | `agentsDir` | 自动发现 | agent Markdown 目录绝对路径。 |

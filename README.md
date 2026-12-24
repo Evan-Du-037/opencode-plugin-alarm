@@ -58,7 +58,7 @@ Your agent prompt…
 
 Notifications display a red **A**. The filename determines the agent name and uppercase initial; the six-digit hexadecimal `color` determines the letter color. No manually prepared images or fixed agent list are needed. Directory changes trigger a refresh, and files are also reread before each notification. Adding or removing agents and changing colors require no reinstall or restart. A missing color falls back to gray; an agent without a matching Markdown file uses a gray **O**.
 
-macOS uses the sending application's icon on the left side of a notification. The plugin therefore generates a lightweight `.app` for each agent under `~/Applications/OpenCode Alarm/` and removes the corresponding application when an agent is deleted. These applications are not persistent services and do not appear in the Dock. macOS may require notification permission once for each agent when it first sends a notification.
+macOS uses the sending application's icon on the left side of a notification. The plugin therefore generates a lightweight `.app` for each agent whose frontmatter is not `mode: subagent` — files marked `disabled: true` are skipped as well, just as OpenCode skips them — under `~/Applications/OpenCode Alarm/`, and removes the corresponding application when an agent is deleted. Subagents get no app of their own: their completion never notifies, and their permission requests notify with the fallback gray **O**. These applications are not persistent services and do not appear in the Dock. macOS may require notification permission once for each agent when it first sends a notification.
 
 ## Configuration
 
@@ -69,7 +69,6 @@ Notification options belong in the **server plugin entry in `opencode.json(c)`**
   "package": "file:///path/to/opencode-plugin-alarm",
   "options": {
     "completionWhen": "blurred",
-    "subagents": true,
     "sound": true,
     "previewLength": 120
   }
@@ -79,7 +78,6 @@ Notification options belong in the **server plugin entry in `opencode.json(c)`**
 | Option | Default | Description |
 | --- | --- | --- |
 | `completionWhen` | `"blurred"` | Notify on completion when no foreground window displays the session. Use `"always"` to always notify. |
-| `subagents` | `true` | Whether to notify on subagent completion and failure. Permission requests still trigger notifications. |
 | `sound` | `true` | Play a notification sound. |
 | `previewLength` | `120` | Message preview length, from 20 to 240. |
 | `agentsDir` | Automatically detected | Absolute path to the agent Markdown directory. |
