@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto"
 import type { Context } from "@opencode/plugin/tui/context"
 import { Alarm, protocol } from "./rpc"
-import { captureTerminal, activateTerminal } from "./activate"
 import { supported, unsupportedMessage } from "./version"
 import { describe, warn } from "./log"
 
@@ -9,9 +8,8 @@ const heartbeat = 2_000
 // A request that never settles must not block the heartbeat forever.
 const stale = 10_000
 
-export async function setupTui(context: Context, activate = activateTerminal) {
+export async function setupTui(context: Context) {
   const controller = new AbortController()
-  const terminal = captureTerminal(process.cwd())
   const api = context.client.rpc(Alarm)
   // The RPC query only takes a directory; the host's location object carries more than that.
   const location = context.location ? { directory: context.location.directory } : context.data.location.default()
@@ -50,14 +48,7 @@ export async function setupTui(context: Context, activate = activateTerminal) {
   function snapshot() {
     const route = context.ui.router.current()
     const current = route.type === "session" ? route.sessionID : undefined
-    const roots = new Set(context.ui.tabs.list().map(tab => tab.sessionID))
-    if (current) {
-      // A child session (a subagent) is shown inside its root session's tab.
-      let root: unknown
-      try { root = context.data.session.root(current) } catch { root = undefined }
-      roots.add(typeof root === "string" ? root : current)
-    }
-    return { roots: [...roots].slice(0, 256), current, focused }
+    return { current, focused }
   }
 
   async function publish() {
@@ -91,35 +82,6 @@ export async function setupTui(context: Context, activate = activateTerminal) {
     return false
   }
 
-  // A clicked notification is broadcast to every window. Each one checks whether it holds
-  // the session and asks the server to let it take the click; only the first claim wins.
-  async function take(request: { requestID: string; sessionID: string; rootID: string }) {
-    if (stopped || !snapshot().roots.includes(request.rootID)) return
-    const won = await api.claim({ requestID: request.requestID, id }, { location, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]) })
-    if (!won || stopped) return
-    if (context.ui.tabs.enabled()) context.ui.tabs.focus(request.rootID)
-    context.ui.router.navigate({ type: "session", sessionID: request.sessionID })
-    // Acknowledge immediately; never wait for macOS automation permissions.
-    void terminal.then(activate).catch(report)
-  }
-
-  async function listen() {
-    while (!stopped) {
-      try {
-        for await (const event of api.events.subscribe("activate", { signal: controller.signal })) {
-          const data = event.data as Record<string, unknown> | undefined
-          if (typeof data?.requestID !== "string" || typeof data.sessionID !== "string" || typeof data.rootID !== "string") continue
-          void take({ requestID: data.requestID, sessionID: data.sessionID, rootID: data.rootID })
-            .catch(error => { if (!transient(error)) report(error) })
-        }
-      } catch (error) {
-        if (!stopped && !transient(error)) report(error)
-      }
-      // The shared event stream ended (server restart or reconnect). Subscribe again.
-      await pause(1000)
-    }
-  }
-
   const onFocus = () => { focused = true; beat() }
   const onBlur = () => { focused = false; beat() }
 
@@ -132,7 +94,6 @@ export async function setupTui(context: Context, activate = activateTerminal) {
     context.renderer.on("blur", onBlur)
     timer = setInterval(beat, heartbeat)
     timer.unref()
-    void listen()
     beat()
   })()
 

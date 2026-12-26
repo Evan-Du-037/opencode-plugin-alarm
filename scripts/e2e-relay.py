@@ -3,7 +3,7 @@
 
 The TUI connects to this port instead of the server, and every HTTP request line it sends
 is appended to a log file. It exists because the server does not log successful plugin RPC
-responses, so the TUI half's `info` / `presence` / `claim` calls would otherwise be
+responses, so the TUI half's `info` / `presence` calls would otherwise be
 invisible. Bytes are forwarded untouched, so the server's event stream keeps working.
 
 usage: e2e-relay.py <listen port> <server port> <log file>

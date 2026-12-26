@@ -14,7 +14,7 @@ const triggers = ["session.execution.succeeded", "session.execution.failed", "pe
 // shared window list or the desktop.
 export type ServerOverrides = {
   runtime?: Runtime
-  notifier?: Parameters<typeof createDesktop>[2]
+  notifier?: Parameters<typeof createDesktop>[1]
 }
 
 export async function setupServer(ctx: Context, overrides: ServerOverrides = {}) {
@@ -34,11 +34,6 @@ export async function setupServer(ctx: Context, overrides: ServerOverrides = {})
       runtime.windows.put(input, owner)
       return true
     },
-    claim: async input => {
-      const { requestID, id } = input as { requestID?: unknown; id?: unknown }
-      if (typeof requestID !== "string" || typeof id !== "string") return false
-      return runtime.activations.claim(requestID, id, runtime.windows.holds)
-    },
     forget: async input => {
       const { id } = input as { id?: unknown }
       if (typeof id === "string") runtime.windows.forget(id)
@@ -46,33 +41,11 @@ export async function setupServer(ctx: Context, overrides: ServerOverrides = {})
     },
   })
 
-  // A notification was clicked. Find the session's root tab and offer it to every window;
-  // the first one that still holds it takes the click, the others stay where they are.
-  async function activate(sessionID?: string) {
-    if (!sessionID || controller.signal.aborted) return
-    let rootID = sessionID
-    let session = await getSession(rootID).catch(() => undefined)
-    if (!session) return
-    const visited = new Set<string>()
-    while (session?.parentID && !visited.has(session.parentID)) {
-      rootID = session.parentID
-      visited.add(rootID)
-      session = await getSession(rootID).catch(() => undefined)
-    }
-    const request = runtime.activations.open(rootID)
-    try {
-      await rpc.events.emit("activate", { requestID: request.requestID, sessionID, rootID })
-    } catch (error) {
-      request.cancel()
-      warn("激活事件发送失败:", error)
-      return
-    }
-    await request.claimed
-  }
-
+  // Notifications carry no click action: a click only dismisses them, so nothing here
+  // looks up windows or sessions afterwards.
   let desktop: ReturnType<typeof createDesktop>
   try {
-    desktop = createDesktop(ctx.options, activate, overrides.notifier)
+    desktop = createDesktop(ctx.options, overrides.notifier)
   } catch (error) {
     await rpc.dispose()
     throw error

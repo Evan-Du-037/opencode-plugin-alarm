@@ -8,5 +8,3 @@ export function exec(file: string, args: string[], options: { signal?: AbortSign
     })
   })
 }
-
-export function shellQuote(value: string): string { return "'" + value.replaceAll("'", "'\\''") + "'" }

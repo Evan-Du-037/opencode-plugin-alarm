@@ -84,12 +84,8 @@ export function harness() {
   function window(directory = "/fixture") {
     const state = {
       current: undefined as string | undefined,
-      tabs: [] as string[],
-      tabsEnabled: true,
-      roots: new Map<string, string>(),
       toasts: [] as Array<{ title?: string; message: string; variant?: string }>,
       routes: [] as string[],
-      focusedTabs: [] as string[],
       presence: [] as Array<Record<string, unknown>>,
       forgotten: 0,
     }
@@ -106,7 +102,6 @@ export function harness() {
             state.presence.push(input)
             return call("presence", input, options)
           },
-          claim: (input: unknown, options?: { signal?: AbortSignal }) => call("claim", input, options),
           forget: async (input: unknown, options?: { signal?: AbortSignal }) => {
             state.forgotten++
             return call("forget", input, options)
@@ -139,18 +134,12 @@ export function harness() {
         }),
       },
       data: {
-        session: { root: (sessionID: string) => state.roots.get(sessionID) ?? sessionID },
         location: { default: () => ({ directory }) },
       },
       ui: {
         router: {
           current: () => state.current ? { type: "session", sessionID: state.current } : { type: "home" },
           navigate: (destination: { sessionID: string }) => { state.current = destination.sessionID; state.routes.push(destination.sessionID) },
-        },
-        tabs: {
-          enabled: () => state.tabsEnabled,
-          list: () => state.tabs.map(sessionID => ({ sessionID, active: false, busy: false, attention: false })),
-          focus: (sessionID: string) => { state.focusedTabs.push(sessionID); return true },
         },
         toast: { show: (toast: { title?: string; message: string; variant?: string }) => { state.toasts.push(toast) } },
       },
@@ -162,8 +151,8 @@ export function harness() {
     server,
     window,
     subscribed,
-    /** The id of the last presence record a window sent. */
-    id: (w: { state: { presence: Array<Record<string, unknown>> } }) => w.state.presence.at(-1)!.id as string,
+    /** The id of the last presence record a window sent, once it has sent one. */
+    id: (w: { state: { presence: Array<Record<string, unknown>> } }) => w.state.presence.at(-1)?.id as string,
     session(id: string, parentID?: string, title = id) {
       sessions.set(id, { id, parentID, title, agent: "assistant" } as SessionInfo)
     },

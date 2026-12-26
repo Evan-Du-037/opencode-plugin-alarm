@@ -1,8 +1,8 @@
 #!/bin/zsh
 # End-to-end check against a private OpenCode server: the real server half, the real TUI
-# half, a real macOS notification and a simulated click that must return to the session.
+# half and a real macOS notification, which must carry no click action.
 #
-#   zsh scripts/e2e.sh              full run: shows a desktop notification and clicks it
+#   zsh scripts/e2e.sh              full run: shows a desktop notification
 #   zsh scripts/e2e.sh --no-notify  stop once the TUI window has registered; no notification
 #   zsh scripts/e2e.sh --keep       keep the temporary directory (logs, TUI capture)
 #
@@ -148,7 +148,7 @@ relay_pid=$!
 front_ready() { curl -sf --max-time 2 "${auth[@]}" "$front/api/info" >/dev/null 2>&1 }
 wait_for 40 front_ready || { echo "中继没有就绪" >&2; cat "$root/relay.err" >&2; exit 1; }
 
-payload=$(python3 -c 'import json, sys; print(json.dumps({"title": "E2E 通知跳转测试", "location": {"directory": sys.argv[1]}}))' "$repo")
+payload=$(python3 -c 'import json, sys; print(json.dumps({"title": "E2E 通知测试", "location": {"directory": sys.argv[1]}}))' "$repo")
 sid=$(opencode api --server $base post /api/session --data "$payload" 2>/dev/null | python3 -c 'import sys, json; print(json.load(sys.stdin)["data"]["id"])' 2>/dev/null)
 [ -n "$sid" ] || { echo "创建会话失败" >&2; exit 1; }
 echo "会话：$sid"
@@ -167,10 +167,10 @@ if [ "$notify" = 0 ]; then
 fi
 
 # A notification is short-lived, so record the command lines of terminal-notifier while the
-# form is created. The click command carries the socket of the click server that this
-# private server opened, which is how it is told apart from the user's other notifications.
+# form is created. This private server puts its temporary files under $tmp as well, so its
+# notifier is indistinguishable from the user's other notifications by path; the test only
+# needs any notifier line, and every one of them must be free of click actions.
 : > "$root/capture.txt"
-clicks_before=$(ls -d "$tmp"/opencode-alarm-click-* 2>/dev/null | sort)
 (
   for (( i = 0; i < 800; i++ )); do
     ps -axo args= | grep "[t]erminal-notifier" >> "$root/capture.txt"
@@ -187,40 +187,32 @@ echo "表单：$fid"
 
 command=""
 for (( i = 0; i < 120; i++ )); do
-  clicks_after=$(ls -d "$tmp"/opencode-alarm-click-* 2>/dev/null | sort)
-  while IFS= read -r dir; do
-    [ -n "$dir" ] || continue
-    candidate=$(grep -F -- "$dir" "$root/capture.txt" 2>/dev/null | grep -o "/usr/bin/curl .*http://localhost/[0-9a-f]\{48\}" | tail -1)
-    [ -n "$candidate" ] && { command=$candidate; break; }
-  done < <(comm -13 <(printf '%s\n' "$clicks_before") <(printf '%s\n' "$clicks_after"))
+  command=$(grep "E2E" "$root/capture.txt" 2>/dev/null | tail -1)
   [ -n "$command" ] && break
   sleep 0.25
 done
 kill $capture_pid 2>/dev/null; capture_pid=""
 if [ -z "$command" ]; then
-  echo "30 秒内没有捕获到通知的 click 命令" >&2
+  echo "30 秒内没有捕获到 terminal-notifier 命令行" >&2
   diagnose
   exit 1
 fi
-echo "click 命令：$command"
+echo "notifier 命令行：$command"
 
-# Run the click command exactly as the notification centre would.
-sh -c "$command"
-click_status=$?
-
-claim() { grep -q "POST /api/rpc/opencode.alarm/claim" "$root/relay.log" 2>/dev/null }
-wait_for 40 claim
+# The window must not be asked to take over a click, because none can reach it.
+sleep 1
 claims=$(grep -c "POST /api/rpc/opencode.alarm/claim" "$root/relay.log" 2>/dev/null)
 claims=${claims:-0}
+actions=$(print -r -- "$command" | grep -c -E -- "-(execute|activate|open)")
 
 summary
 echo
 echo "--- 结果 ---"
 echo "presence 登记：成功"
-echo "click 退出码：$click_status"
-echo "claim 次数：$claims（应为 1）"
-if [ "$click_status" = 0 ] && [ "$claims" = 1 ]; then
-  echo "E2E 通过：通知已发送，点击被唯一一个窗口接管。"
+echo "点击类参数个数：$actions（应为 0）"
+echo "claim 次数：$claims（应为 0）"
+if [ "$actions" = 0 ] && [ "$claims" = 0 ]; then
+  echo "E2E 通过：通知已发送，且不带任何点击动作。"
   exit 0
 fi
 echo "E2E 失败" >&2

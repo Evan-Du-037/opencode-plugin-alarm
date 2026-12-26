@@ -47,7 +47,7 @@ export function createAlarm(input: Record<string, unknown>, deps: Dependencies) 
       if (deps.signal.aborted) throw new Error("通知插件已卸载")
       if (kind === "done" && config.completionWhen === "blurred" && sessionID && deps.focused(sessionID)) return
       await deps.notify(plainText(`${labels[kind]} · ${title || session?.title || "OpenCode"}`, 80),
-        plainText(body, config.previewLength), config.sound, deps.signal, { sessionID, agent: agent || session?.agent })
+        plainText(body, config.previewLength), config.sound, deps.signal, { agent: agent || session?.agent })
     })
   }
   return {
